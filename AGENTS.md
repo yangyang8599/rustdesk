@@ -102,3 +102,27 @@ Then translate that source into the file's target language (infer the language f
 * New English-text keys use sentence case, not Title Case: `Use ID whitelisting`, **not** `Use ID Whitelisting`. Acronyms (ID, IP, 2FA…) stay uppercase. Legacy Title-Case keys (e.g. `Use IP Whitelisting`) stay as-is — do not rename them.
 * Since the key itself is the English display text, a sentence-case key usually needs **no** `en.rs` entry; add one only when the display text must differ from the key (e.g. `*_tip` keys).
 * Append each new key to `template.rs` (with `""`) and to every `src/lang/*.rs` file (translated, or `""` if unsure), at the end of the list.
+
+## Cursor Cloud specific instructions
+
+The base VM snapshot already has the full native toolchain baked in: system libs (gtk3, xcb, xdo, gstreamer, pulse, va/vdpau, alsa, openssl, autotools, nasm, clang/cmake), a prebuilt vcpkg tree at `$HOME/vcpkg` (`aom`, `ffmpeg`, `libvpx`, `libyuv`, `opus`, `libjpeg-turbo`, `mfx-dispatch` for `x64-linux`), Rust stable (updated past 1.83; the workspace tests pull `webrtc-util` which needs Rust ≥ 1.87), and `Xvfb`. The startup update script only refreshes the `libs/hbb_common` git submodule.
+
+### Non-obvious gotchas
+
+* **`VCPKG_ROOT` must be exported before any cargo build/test/clippy.** `libs/scrap/build.rs` reads it to find the vcpkg static libs. It is set in `~/.bashrc` (interactive shells), but non-interactive shells do not source that — run `export VCPKG_ROOT=$HOME/vcpkg` at the top of any build command. Without it the build fails with missing `libvpx`/`libyuv`/`aom` link errors.
+* **The default C/C++ compiler must be gcc, not clang.** The base image's `cc`/`c++` alternatives were switched to gcc/g++ during setup because clang here cannot resolve `-lstdc++` (no standard `libstdc++.so` symlink), which breaks both vcpkg and the final link. If you hit `cannot find -lstdc++`, run `sudo update-alternatives --set cc /usr/bin/gcc && sudo update-alternatives --set c++ /usr/bin/g++`.
+* **Default build = Sciter variant.** Plain `cargo build --locked` / `cargo run` build the deprecated Sciter UI (default features `use_dasp`). The current UI is Flutter (`--features flutter` + the `flutter/` SDK build, not installed here).
+
+### Build / lint / test (mirrors `.github/workflows/ci.yml`)
+
+* Build: `export VCPKG_ROOT=$HOME/vcpkg && cargo build --locked`
+* Test: `cargo test --locked --workspace --no-fail-fast -- --skip test_get_cursor_pos --skip test_get_key_state` (~229 tests pass)
+* Lint: `cargo clippy --locked` runs, but `scrap` has a **pre-existing** `#[deny(clippy::not_unsafe_ptr_arg_deref)]` error (`libs/scrap/src/x11/server.rs`), so clippy exits non-zero on unrelated changes — CI keeps clippy disabled for this reason. `cargo fmt --check` also reports pre-existing diffs.
+
+### Running the app headlessly
+
+RustDesk is a GUI remote-desktop app; it has no web UI. For headless verification use the CLI/server roles of `target/debug/rustdesk`:
+
+* `--version`, `--build-date`, `--get-id` (generates the device ID + Ed25519 keypair in `~/.config/rustdesk/`).
+* `--server` runs the background peer service and the rendezvous mediator (screen capture services want `DISPLAY`; start `Xvfb :99` and `export DISPLAY=:99`). To register against the public server, set `custom-rendezvous-server = 'rs-ny.rustdesk.com'` and `allow-websocket = 'N'` in `~/.config/rustdesk/RustDesk2.toml`.
+* **The Sciter GUI does not run on this toolchain.** `rustdesk` with no args opens the Sciter window and panics (`trying to construct an enum from an invalid value 0x84`): the pinned `rust-sciter` FFI is ABI-incompatible with Rust ≥ 1.78's i128 layout change (CI builds Sciter with Rust 1.75 — see `SCITER_RUST_VERSION` in `flutter-build.yml`), which conflicts with the ≥ 1.87 the tests need. Use the Flutter UI or the CLI/server roles instead.
